@@ -1,10 +1,72 @@
-# Dockerfileについての疑問への答え（04b）
+# Dockerfileについての疑問と答え（05）
 
-`04a.md`の疑問の続き。1つ目（ホストとは何か）は`04a.md`に答えがあるので、2つ目から書く。
+`04.md`（Dockerfileの命令と、起動から起動完了まで）を読んで出た疑問と、その答え。各節の引用が疑問。
 
 手元で確かめた環境は、Docker Engine 29.7.2、buildx v0.36.1、BuildKit v0.32.2。イメージは`python:3.15-slim`と、このプロジェクトの`fl-demonstro-web:latest`。
 
+## ホストとは何か
+
+> 以下のホストというのはなにか？また、何をもっているか、どうやって見るのか？
+>
+> ```
+> python:3.15-slim：ホストがないのでdocker.io/library/python:3.15-slimのこと（library/はDocker Hubの公式イメージの置き場所）。手元に見ると、PATH・LANG=C.UTF-8・PYTHON_VERSIONの環境変数と、CMD ["python3"]を持っている。USERとWORKDIRはないので、rootで/から始まる。
+> ```
+
+### イメージ名の中のホスト
+
+イメージ名の形は`[<ホスト>[:<ポート>]/]<パス>[:<タグ>|@<ダイジェスト>]`。ホストは、イメージを置いているレジストリのサーバー名。
+
+- 最初の`/`の前が、`.`か`:`を含むか`localhost`なら、ホストとみなす。`ghcr.io/astral-sh/uv`のホストは`ghcr.io`。
+- そうでなければホストは省略されたとみなし、`docker.io`（Docker Hub）を補う。さらに`/`が1つもなければ`library/`も補う。`python:3.15-slim`は`docker.io/library/python:3.15-slim`になる。
+- タグも省略すると`latest`になる。
+
+### レジストリが持っているもの
+
+レジストリは、リポジトリ（`library/python`など）ごとに、次のものを持つ。
+
+- **タグ**：名前から、マニフェストのダイジェストへの対応。push し直すと付け替わる。
+- **イメージインデックス**：プラットフォーム（`linux/amd64`・`linux/arm64`など）ごとのマニフェストの一覧。`docker pull`は、手元のプラットフォームに合うものを選ぶ。
+- **マニフェスト**：1つのプラットフォームのイメージの中身の一覧。設定（config）とレイヤーのダイジェストを並べたもの。
+- **config**：環境変数（`Env`）・`Cmd`・`Entrypoint`・`User`・`WorkingDir`などの、イメージの設定のJSON。「`PATH`・`LANG`…を持っている」は、このconfigの中身のこと。
+- **レイヤー**：ファイルシステムの差分のtar（圧縮済み）。
+
+### 見る方法
+
+レジストリにあるインデックスとマニフェストは、`docker buildx imagetools inspect`で見る（pullしない）。
+
+```
+$ docker buildx imagetools inspect python:3.15-slim
+Name:      docker.io/library/python:3.15-slim
+MediaType: application/vnd.oci.image.index.v1+json
+Manifests:
+  Platform:    linux/amd64
+    org.opencontainers.image.version: 3.15.3-slim-trixie
+    org.opencontainers.image.base.name: debian:trixie-slim
+  Platform:    unknown/unknown
+    vnd.docker.reference.type: attestation-manifest
+  Platform:    linux/arm/v5
+  ...
+```
+
+（抜粋）`unknown/unknown`はイメージではなく、ビルドの来歴（provenance）などを入れたアテステーション。
+
+手元にpullしたイメージのconfigは、`docker image inspect`で見る。
+
+```
+$ docker image inspect \
+    --format '{{json .Config}}' python:3.15-slim
+{"Env":["PATH=/usr/local/bin:...","LANG=C.UTF-8",
+"PYTHON_VERSION=3.15.2","PYTHON_SHA256=..."],
+"Cmd":["python3"]}
+```
+
+- `User`・`WorkingDir`のキーがない（空）ので、rootで`/`から始まる。
+- 手元は3.15.2、レジストリは3.15.3で、タグ`3.15-slim`が付け替わっている。ビルドは手元のイメージを使い続ける（`docs/6B.md`）。
+- レイヤーごとに、どの命令で作られたかは`docker history`で見る。
+
 ## BuildKitは何をするか、何をビルドできるか
+
+> BuildKitは何をするか？何ならビルドできるのか？
 
 BuildKitは、ビルドの手順をグラフにして実行するエンジン。Docker Engine 23.0からは`docker build`の既定で、`docker compose build`もBuildKitを使う。手元では、Docker Engineの中にBuildKitが入っている（`docker`ドライバの`default`ビルダー）。
 
@@ -46,6 +108,14 @@ GC Policy rule#0:
 
 ## PATHに入っている場所とは
 
+> pathに入っている場所とは？
+>
+> ```
+> # /usr/local/bin/uv：
+> # コピー先。PATH に入っている場所なので、uv とだけ書けば実行できる。
+> COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
+> ```
+
 `PATH`は、コマンドを探すフォルダを`:`で区切って並べた環境変数。コマンドの名前に`/`が入っていなければ、前のフォルダから順に探し、最初に見つかった実行ファイルを使う。`/`が入っていれば（`./x`・`/usr/bin/x`）、`PATH`は使わない。
 
 `python:3.15-slim`の`PATH`：
@@ -73,6 +143,8 @@ GC Policy rule#0:
 - そのため、`source .venv/bin/activate`をしなくても、仮想環境を使える。`activate`がしていることも、主に`PATH`の先頭に`bin`を足すこと。
 
 ## .pycとは、なぜインストールのときに作るか
+
+> `インストールのときに .py を .pyc にしておく`とあるがなにか？なぜか？
 
 ### .pyc
 
@@ -115,6 +187,12 @@ drwxr-xr-x 4 root root 4096 Nov 26 21:29 /app/.venv
 
 ## なぜ2つの書き方があるか、なぜexec形式でPID 1にするか、なぜJSONか
 
+> 何故2つの書き方が有るか？PID 1はexecなのは何故か？ なぜJSONとして読むのか？
+>
+> ```
+> このDockerfileでは、RUNはシェル形式（&&を使うため）、ENTRYPOINT・CMDはexec形式（PID 1にするため）。
+> ```
+
 ### 2つの書き方がある理由
 
 - シェル形式は、シェルの機能（`&&`・パイプ・リダイレクト・`$`の置き換え）を使うための書き方。ただし、シェル（`/bin/sh`）がないイメージ（`scratch`・distrolessなど）では使えない。
@@ -153,6 +231,8 @@ exec形式の`ENTRYPOINT ["entrypoint.sh"]`では、シバンの`/bin/sh`がPID 
 - `RUN`はビルドのときに終わるまで実行するだけで、シグナルを受け取ることがないので、シェル形式でよい。
 
 ## 「BuildKitに組み込まれたフロントエンドが使われる」とは
+
+> `BuildKitに組み込まれたフロントエンドが使われる。`とは？
 
 BuildKit（buildkitd）の実行ファイルには、Dockerfileのフロントエンド（`dockerfile.v0`）が組み込まれている。`# syntax=`を書かなければ、これがDockerfileを読む。
 
